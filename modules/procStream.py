@@ -79,6 +79,64 @@ def loadStreams(archiveAll, invAll, stnList, stnNames,locList, compList, netList
 
     return streamList
 
+def checkRawStreamComplete(streamAll, requiredIndices, startTime, endTime):
+    """
+    Strict validation of raw streams before deglitching.
+
+    Returns
+    -------
+    valid : bool
+    problems : list[str]
+    """
+
+    problems = []
+
+    for indNow in sorted(set(requiredIndices)):
+
+        st = streamAll[indNow]
+
+        if st is None or len(st) == 0:
+            problems.append(f"Stream {indNow}: no data")
+            continue
+
+        # Conservative: reject all fragmented streams
+        if len(st) != 1:
+            problems.append(
+                f"Stream {indNow}: {len(st)} traces "
+                "(fragmented or gappy)"
+            )
+            continue
+
+        tr = st[0]
+
+        fs = float(tr.stats.sampling_rate)
+        dt = 1.0 / fs
+
+        # Check full buffered coverage
+        if tr.stats.starttime > startTime + dt:
+            problems.append(
+                f"Stream {indNow}: missing data at beginning"
+            )
+
+        if tr.stats.endtime < endTime - dt:
+            problems.append(
+                f"Stream {indNow}: missing data at end"
+            )
+
+        # Check masked data before converting to ndarray
+        if np.ma.isMaskedArray(tr.data):
+            if np.any(np.ma.getmaskarray(tr.data)):
+                problems.append(
+                    f"Stream {indNow}: masked samples"
+                )
+                continue
+
+        if not np.all(np.isfinite(np.asarray(tr.data))):
+            problems.append(
+                f"Stream {indNow}: NaN or infinite samples"
+            )
+
+    return len(problems) == 0, problems
 
 def processStream(streamAll, hourStart, extractLen=3600):
     """
@@ -142,6 +200,11 @@ def prepareStream(streamAll,invAll,hourStart,extractLen=3600,dataBuffB=60,output
 
         # Convert multiple segments to one continuous trace.
         # Gaps are zero-filled only for response removal.
+        
+        #print("Traces before merging:")
+
+        #for i, tr in enumerate(st):
+        #    print(i,tr.id,tr.data.dtype,tr.stats.sampling_rate,tr.stats.starttime,tr.stats.endtime)
         st.merge(method=1,fill_value=0,)
         inventoryNo = streamNo // 3
 

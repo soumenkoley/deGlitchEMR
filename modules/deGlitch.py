@@ -19,6 +19,8 @@ from scipy.signal import periodogram
 from scipy import signal
 from scipy.optimize import least_squares
 from scipy.ndimage import uniform_filter1d, median_filter
+from scipy import ndimage
+from scipy.sparse.linalg import LinearOperator, lsmr
 from scipy.optimize import minimize
 import pickle
 import datetime
@@ -2057,4 +2059,278 @@ def fitSharedG2OnsetsOneComponent(
         baseline_only=B @ b0,
         fitted_lowpass_signal=actual_step_lp + B @ bfit,
         diagnostics=diagnostics,
+    )
+
+"""Experimental LF acceleration-step reconstruction: deconvolution -> group support -> joint refit.
+
+Numerical implementation extracted from the tested full-hour diagnostics (November 2026).
+This is NOT conventional SWT and is NOT evidence of instrumental/seismic separation.
+Import from a separate experimental production notebook; do not overwrite the original code.
+"""
+
+
+def fitPhysicalStepGroupRefit(
+    streamAll, componentIndex, template, tTemplate, hourStart, g1Intervals,
+    overlapBuffer, extractLen, g2OnsetTimes=None,
+    selectionSigma=6.0, groupWidthSec=1.6, lowpass=0.35, deconvFs=5.0,
+    inverseRegFraction=0.05, inverseMaxIterations=250,
+    betaSec=4.0, ridgeFraction=1e-3, fitMarginSec=35.0,
+    refitMaxIterations=350, solverTol=1e-6,
+    maxSelected=4000, minQuietSec=100.0,
+):
+    """Fit signed acceleration-step increments at hard-group-selected grid locations.
+
+    The full dense L2 deconvolution is used ONLY to choose support. Its
+    coefficients are not subtracted. Selected amplitudes are refitted jointly
+    with projected waveform+derivative least squares and ridge damping.
+
+    Parameters
+    ----------
+    g1Intervals : list[(start_sample, end_sample)]
+        G1 intervals at this component's native sampling rate; zero sample
+        corresponds to hourStart - overlapBuffer (same convention as G1 code).
+    g2OnsetTimes : array-like, optional
+        Merged G2 peak times in seconds relative to hourStart. Used ONLY to
+        exclude +/- 8 s from the inverse-coefficient noise reference set.
+    hourStart : obspy.UTCDateTime
+        Hour beginning. Original trace data must cover the requested interval.
+
+    Returns
+    -------
+    dict
+        status, cleaned_counts, model_native, selected_count, onset_times_hour,
+        amplitudes, diagnostics. On status='skipped' no physical fit is applied.
+        A ValueError/RuntimeError is raised on invalid input or solve failure.
+
+    IMPORTANT: group-threshold support fitted on the SAME hour can fit actual
+    seismic motion. Validate PSDs and amplitude behavior before use in science.
+    """
+    if not (np.isfinite(selectionSigma) and selectionSigma > 0 and
+            np.isfinite(groupWidthSec) and groupWidthSec > 0 and
+            0 < inverseRegFraction and 0 < ridgeFraction and deconvFs > 0):
+        raise ValueError('Invalid selection, sampling, or regularization parameters')
+    if not g1Intervals:
+        return dict(status='skipped_no_G1', selected_count=0, diagnostics={})
+    st = streamAll[componentIndex]
+    if st is None or len(st) != 1:
+        raise ValueError(f'Missing or ambiguous raw trace for stream {componentIndex}')
+    tr = st[0]
+    fs = float(tr.stats.sampling_rate)
+    raw = np.asarray(tr.data, dtype=np.float64)
+    if raw.ndim != 1 or raw.size < 16 or not np.isfinite(raw).all():
+        raise ValueError('Raw trace must be a finite, one-dimensional waveform')
+    if not (0 < lowpass < 0.5*min(fs, deconvFs)):
+        raise ValueError('lowpass must be below both native/grid Nyquist frequencies')
+
+    tg = np.asarray(tTemplate, dtype=np.float64)
+    g = np.asarray(template, dtype=np.float64).copy()
+    if tg.ndim != 1 or g.ndim != 1 or len(tg) != len(g) or len(g) < 8:
+        raise ValueError('Invalid physical response template')
+    if not np.all(np.isfinite(tg)) or not np.all(np.isfinite(g)) or not np.all(np.diff(tg) > 0):
+        raise ValueError('Invalid template samples')
+    if not np.isclose(1.0/np.median(np.diff(tg)), fs, rtol=1e-3):
+        raise ValueError('Template sampling rate and raw trace sampling rate differ')
+    g -= np.median(g[tg < 0]) if np.any(tg < 0) else g[0]
+
+    t0 = float(tr.stats.starttime-hourStart)
+    nativeTime = t0 + np.arange(len(raw))/fs
+    dt = 1.0/deconvFs
+    t = np.arange(nativeTime[0], nativeTime[-1]+0.2*dt, dt)
+    t = t[t <= nativeTime[-1]+1e-8]
+    n = len(t)
+    if n < 50:
+        raise ValueError('Insufficient data on deconvolution grid')
+    sos = signal.butter(4, lowpass, btype='lowpass', fs=fs, output='sos')
+    x = np.interp(t, nativeTime, signal.sosfiltfilt(sos, raw))
+    gLP = signal.sosfiltfilt(sos, g)
+    p = int(np.ceil(max(0., -tg[0])*deconvFs))
+    post = int(np.floor(tg[-1]*deconvFs))
+    kernelTimes = np.arange(-p, post+1)/deconvFs
+    kernel = np.interp(kernelTimes, tg, gLP, left=0., right=0.)
+    m = len(kernel)
+    if m < 2 or not np.linalg.norm(kernel) > 0:
+        raise ValueError('Lowpass acceleration-step response is zero or invalid')
+
+    # ----- Dense regularized full-waveform deconvolution, SAME math as diagnostic -----
+    def fwd(q):
+        return signal.fftconvolve(q, kernel, mode='full')[p:p+n]
+
+    def adj(v):
+        return signal.fftconvolve(np.pad(v, (p, m-1-p)), kernel[::-1], mode='valid')
+
+    B0 = np.column_stack((np.ones(n), np.linspace(-1., 1., n)))
+    BtBi0 = np.linalg.inv(B0.T @ B0)
+
+    def proj0(v):
+        return v-B0 @ (BtBi0 @ (B0.T @ v))
+
+    A0 = LinearOperator((n, n), matvec=lambda q: proj0(fwd(q)),
+                        rmatvec=lambda v: adj(proj0(v)), dtype=np.float64)
+    inverse = lsmr(A0, proj0(x), damp=inverseRegFraction*np.linalg.norm(kernel),
+                   atol=1e-5, btol=1e-5, maxiter=inverseMaxIterations)
+    qFull = np.asarray(inverse[0], dtype=np.float64)
+    if not np.isfinite(qFull).all():
+        raise FloatingPointError('Nonfinite dense inverse coefficients')
+
+    # ----- G1 support & G2-distant coefficient noise reference -----
+    g1Ranges = [(float(a)/fs-float(overlapBuffer), float(b)/fs-float(overlapBuffer))
+                for a, b in g1Intervals]
+    support = np.zeros(n, dtype=bool)
+    for a, b in g1Ranges:
+        if b >= a:
+            support |= (t >= a) & (t <= b)
+    if not support.any():
+        return dict(status='skipped_no_G1_overlap', selected_count=0,
+                    diagnostics=dict(n_g1_intervals=len(g1Ranges)))
+    quiet = ~support
+    if g2OnsetTimes is not None:
+        for onset in np.asarray(g2OnsetTimes, dtype=float).ravel():
+            if np.isfinite(onset):
+                quiet &= np.abs(t-onset) > 8.0
+    quietCount = int(quiet.sum())
+    # Avoid silently estimating noise from contaminated intervals.
+    if quietCount < max(100, int(np.ceil(minQuietSec/dt))):
+        return dict(status='skipped_insufficient_quiet_reference', selected_count=0,
+                    diagnostics=dict(quiet_samples=quietCount, needed_seconds=minQuietSec))
+    qQuiet = qFull[quiet]
+    med = np.median(qQuiet)
+    sigma = float(1.4826*np.median(np.abs(qQuiet-med)))
+    if not np.isfinite(sigma) or sigma <= np.finfo(float).tiny:
+        return dict(status='skipped_invalid_noise_scale', selected_count=0,
+                    diagnostics=dict(quiet_samples=quietCount))
+    width = max(3, int(round(groupWidthSec/dt)))
+    if width % 2 == 0:
+        width += 1
+    localRMS = np.sqrt(np.maximum(0., ndimage.uniform_filter1d(qFull*qFull,
+                                                              size=width, mode='nearest')))
+    keep = support & (localRMS >= selectionSigma*sigma) & (qFull != 0.)
+    selected = np.flatnonzero(keep)
+    ns = len(selected)
+    if ns == 0:
+        return dict(status='skipped_no_selected_coefficients', selected_count=0,
+                    diagnostics=dict(q_sigma=sigma, quiet_samples=quietCount,
+                                     inverse_stop_code=int(inverse[1]),
+                                     inverse_iterations=int(inverse[2])))
+    if ns > maxSelected:
+        return dict(status='skipped_too_many_coefficients', selected_count=ns,
+                    diagnostics=dict(max_selected=maxSelected, q_sigma=sigma))
+
+    # ----- Refit selected physical atom amplitudes, SAME matrix-free objective -----
+    lo = max(float(t[0]), -float(overlapBuffer)-float(fitMarginSec))
+    hi = min(float(t[-1]), float(extractLen)+float(fitMarginSec))
+    rows = np.flatnonzero((t >= lo) & (t <= hi))
+    if len(rows) < 10 or np.any(np.diff(rows) != 1):
+        raise ValueError('No contiguous fitting window in raw trace')
+    nfit = len(rows)
+    tfit = t[rows]
+    mid = .5*(tfit[0]+tfit[-1])
+    half = max(.5*(tfit[-1]-tfit[0]), 1.)
+    B = np.column_stack((np.ones(nfit), (tfit-mid)/half))
+
+    def deriv(v):
+        return np.gradient(v, dt, edge_order=2)
+
+    def gradTranspose(z):
+        out = np.zeros_like(z)
+        out[:-2] -= z[1:-1]/(2*dt)
+        out[2:] += z[1:-1]/(2*dt)
+        out[0] += -3*z[0]/(2*dt)
+        out[1] += 4*z[0]/(2*dt)
+        out[2] += -z[0]/(2*dt)
+        out[-3] += z[-1]/(2*dt)
+        out[-2] += -4*z[-1]/(2*dt)
+        out[-1] += 3*z[-1]/(2*dt)
+        return out
+
+    Baug = np.vstack((B, betaSec*np.gradient(B, dt, axis=0, edge_order=2)))
+    invB = np.linalg.inv(Baug.T @ Baug)
+
+    def projectAug(z):
+        return z-Baug @ (invB @ (Baug.T @ z))
+
+    yAug = np.r_[x[rows], betaSec*deriv(x[rows])]
+    yp = projectAug(yAug)
+    norms = np.empty(ns, dtype=float)
+    for k, j in enumerate(selected):
+        col = np.zeros(nfit)
+        kk = p+rows-j
+        valid = (kk >= 0) & (kk < m)
+        col[valid] = kernel[kk[valid]]
+        norms[k] = np.linalg.norm(projectAug(np.r_[col, betaSec*deriv(col)]))
+    if np.any(norms <= 1e-20) or not np.isfinite(norms).all():
+        raise ValueError('Zero/invalid projected norm for a selected atom')
+
+    def selectedForward(u):
+        impulses = np.zeros(n)
+        impulses[selected] = np.asarray(u)/norms
+        model = fwd(impulses)[rows]
+        return projectAug(np.r_[model, betaSec*deriv(model)])
+
+    def selectedAdjoint(z):
+        w = projectAug(np.asarray(z))
+        grad = w[:nfit] + betaSec*gradTranspose(w[nfit:])
+        full = np.zeros(n)
+        full[rows] = grad
+        return adj(full)[selected]/norms
+
+    op = LinearOperator((2*nfit, ns), matvec=selectedForward,
+                        rmatvec=selectedAdjoint, dtype=np.float64)
+    sol = lsmr(op, yp, damp=np.sqrt(ridgeFraction),
+               atol=solverTol, btol=solverTol, maxiter=refitMaxIterations)
+    if int(sol[1]) == 7:
+        raise RuntimeError(f'Joint refit exceeded {refitMaxIterations} iterations')
+    amps = np.asarray(sol[0], dtype=float)/norms
+    if not np.isfinite(amps).all():
+        raise FloatingPointError('Nonfinite joint-fit amplitudes')
+    qr = np.zeros(n)
+    qr[selected] = amps
+    modelLP = fwd(qr)
+
+    # ----- Synthesize UNFILTERED correction at native sampling rate -----
+    pNative = int(np.ceil(max(0., -tg[0])*fs))
+    postNative = int(np.floor(tg[-1]*fs))
+    kernelNativeTime = np.arange(-pNative, postNative+1)/fs
+    kernelNative = np.interp(kernelNativeTime, tg, g, left=0., right=0.)
+    qNative = np.zeros(len(raw))
+    # Linear sub-sample deposit is exact for the ordinary 40Hz/5Hz grid.
+    samplePositions = (t[selected] - nativeTime[0])*fs
+    lower = np.floor(np.maximum(samplePositions, 0.) + 1e-9).astype(int)
+    frac = np.maximum(0., np.minimum(1., samplePositions-lower))
+    validLower = (lower >= 0) & (lower < len(raw))
+    np.add.at(qNative, lower[validLower], amps[validLower]*(1.-frac[validLower]))
+    validUpper = (lower+1 < len(raw)) & (frac > 0)
+    np.add.at(qNative, (lower+1)[validUpper], amps[validUpper]*frac[validUpper])
+    nativeModel = signal.fftconvolve(qNative, kernelNative, mode='full')[
+        pNative:pNative+len(raw)]
+    cleaned = raw-nativeModel
+    if not np.isfinite(cleaned).all() or not np.isfinite(nativeModel).all():
+        raise FloatingPointError('Nonfinite reconstructed native waveform')
+
+    # ----- Diagnostics: common projected baseline / no physical baseline subtraction -----
+    mp = selectedForward(sol[0])
+    weightedVR = 1.-float(np.dot(yp-mp, yp-mp))/max(float(np.dot(yp, yp)), 1e-30)
+    nativeLP = np.interp(t, nativeTime, signal.sosfiltfilt(sos, nativeModel))
+    consistency = float(np.sqrt(np.mean((nativeLP-modelLP)**2)))
+    central = (nativeTime >= 0.) & (nativeTime <= float(extractLen))
+    g1Native = np.zeros(len(raw), dtype=bool)
+    for a, b in g1Ranges:
+        g1Native |= (nativeTime >= a) & (nativeTime <= b)
+    outside = central & ~g1Native
+    outsideRms = (float(np.sqrt(np.mean(nativeModel[outside]**2)))
+                  if np.any(outside) else float('nan'))
+    return dict(
+        status='ok', cleaned_counts=cleaned, model_native=nativeModel,
+        onset_times_hour=t[selected], amplitudes=amps, selected_count=ns,
+        diagnostics=dict(
+            weighted_vr=float(weightedVR), q_sigma=sigma,
+            quiet_samples=quietCount, group_threshold=selectionSigma*sigma,
+            coefficient_grid_dt=dt, selected_fraction=ns/n,
+            inverse_stop_code=int(inverse[1]), inverse_iterations=int(inverse[2]),
+            refit_stop_code=int(sol[1]), refit_iterations=int(sol[2]),
+            fit_range=(float(tfit[0]), float(tfit[-1])),
+            lp_native_consistency_rms=consistency,
+            model_rms_outside_g1_in_hour=outsideRms,
+            native_correction_rms_in_hour=float(np.sqrt(np.mean(nativeModel[central]**2)))
+                if np.any(central) else float('nan'),
+        ),
     )
