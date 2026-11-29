@@ -254,24 +254,30 @@ Raw counts and the step template are low-pass filtered using a fourth-order Butt
 Here $\alpha_{\mathrm{dense}}$ denotes the notebook parameter `dense_damp_fraction`, and $k$ is the inverse-grid response kernel. The dense solution $\mathbf q$ is **not subtracted**. Its locally smoothed RMS is
 
 ```math
-R_j=\sqrt{\operatorname{MovingMean}(q_j^2)},
+R_j = \sqrt{\frac{1}{N_j}\sum_{p \in W_j} q_p^2}.
 ```
-where the smoothing width is `group_width_sec`. A robust noise scale $\sigma_q$ is estimated using dense coefficients outside G1 when there are enough; otherwise the estimator falls back to the full dense coefficient array.
+
+Here `W_j` is the set of samples in the moving window centered on index `j`, `N_j` is their number, and the window width is controlled by `group_width_sec`. A robust noise scale $\sigma_q$ is estimated using dense coefficients outside G1 when there are enough; otherwise the estimator falls back to the full dense coefficient array.
 
 ### 5.3 Independent G2 evidence and selected onsets
 
 Each G2 onset can be tested by removing a **quadratic local background** from both the observed low-pass waveform and a shifted step-response template. The maximum squared normalized template correlation over shifts `−1, 0, +1 s` must meet `min_g2_local_template_gain`. This quadratic removal is **only a screening calculation**: it is **not** a fitted or subtracted quadratic background in the final physical reconstruction.
 
-For a G1 episode with at least one admitted G2 onset, selected dense-inverse proposals satisfy approximately
+For a G1 episode with at least one admitted G2 onset, the selection rule depends on proximity to G2:
+
+**Within the G2 support radius**, the onset proposal must satisfy:
 
 ```math
-R_j\ge
-\begin{cases}
-s_{\mathrm{linked}}\,\sigma_q,& |\tau_j-\tau_{\mathrm{G2}}|\le r_{\mathrm{G2}},\\
-s_{\mathrm{unsupported}}\,\sigma_q,& \text{otherwise.}
-\end{cases}
+R_j \ge s_{\mathrm{linked}}\,\sigma_q
 ```
-Here $s_{\mathrm{linked}}$ is `island_sigma`, $s_{\mathrm{unsupported}}$ is `unsupported_onset_sigma`, and $r_{\mathrm{G2}}$ is `g2_support_radius_sec`. Admitted G2 onset positions are additionally inserted into the candidate set. The v2 solver **does not compress the selected coefficients into one event-island amplitude**; every selected onset has its own fitted coefficient. Strong candidates away from G2 may enter **only inside an episode containing admitted G2 evidence**. A G1-only episode with no admitted G2 support is not automatically cleaned by Stage 1.
+
+**Outside the G2 support radius**, it must satisfy the stricter condition:
+
+```math
+R_j \ge s_{\mathrm{unsupported}}\,\sigma_q
+```
+
+An onset at time `tau_j` is inside the G2 support radius when its absolute distance from an admitted G2 detection is no more than `r_G2` (`g2_support_radius_sec`). Here $s_{\mathrm{linked}}$ is `island_sigma`, $s_{\mathrm{unsupported}}$ is `unsupported_onset_sigma`, and $r_{\mathrm{G2}}$ is `g2_support_radius_sec`. Admitted G2 onset positions are additionally inserted into the candidate set. The v2 solver **does not compress the selected coefficients into one event-island amplitude**; every selected onset has its own fitted coefficient. Strong candidates away from G2 may enter **only inside an episode containing admitted G2 evidence**. A G1-only episode with no admitted G2 support is not automatically cleaned by Stage 1.
 
 ### 5.4 Baseline-reference selection
 
@@ -286,27 +292,23 @@ An observed reference is a local statistic, **not proof of absence of seismic mo
 
 ### 5.5 Nuisance level transitions
 
-When enabled, G2 cluster endpoints propose a limited number of transition times. The basis for an event at $t_k$ is a short ramp:
+When enabled, G2 cluster endpoints propose a limited number of transition times. For a transition beginning at time `t_k`, the basis is a short ramp:
 
 ```math
-H_k(t)=\operatorname{clip}\!\left(
-\frac{t-t_k}{T_{\mathrm{level}}},0,1
-\right).
+H_k(t) = \min\left(1,\max\left(0,\frac{t-t_k}{T_{\mathrm{level}}}\right)\right).
 ```
-Here $T_{\mathrm{level}}$ is `nuisance_transition_sec`. Its amplitude is estimated **jointly** with physical amplitudes. Each nuisance term remains at its new level after the transition, but is never part of the applied correction. This can prevent a collection of physical steps from being used merely to satisfy an uncertain offset.
+
+This expression is zero before `t_k`, rises linearly from zero to one over the transition duration, and remains at one afterward. Here $T_{\mathrm{level}}$ is `nuisance_transition_sec`. Its amplitude is estimated **jointly** with physical amplitudes. Each nuisance term remains at its new level after the transition, but is never part of the applied correction. This can prevent a collection of physical steps from being used merely to satisfy an uncertain offset.
 
 ### 5.6 Optional slow causal responses
 
-The empirical slow component is
+The empirical slow component is **zero before its onset**, at time `t_k`. At and after that onset, it is defined by:
 
 ```math
-h(t;t_k,T,T_r)=
-\begin{cases}
-0,&t<t_k,\\
-\bigl(1-e^{-(t-t_k)/T_r}\bigr)e^{-(t-t_k)/T},&t\ge t_k,
-\end{cases}
+h(t;t_k,T,T_r) = (1-e^{-(t-t_k)/T_r})e^{-(t-t_k)/T}, \qquad t\ge t_k.
 ```
-where `slow_rise_sec = T_r` and `slow_tau_sec` specifies **candidate decay timescales** $T$ (it does not specify the event onset). The candidate onset is the end of a G2 cluster. The solver fits a no-slow model first, scores candidate slow pulses against the remaining local residual, keeps at most `max_slow_per_episode`, and then **jointly refits all accepted terms**. The partial-gain score is a proposal test, not a definitive source classifier; pulses are not individually revalidated after the final joint refit.
+
+Thus `h(t) = 0` when `t < t_k`. The rise factor and decaying factor make the response causal and transient, not a permanent offset. The parameter `slow_rise_sec` specifies the rise timescale `T_r`, while `slow_tau_sec` specifies **candidate decay timescales** $T$ (not the event onset). The candidate onset is the end of a G2 cluster. The solver fits a no-slow model first, scores candidate slow pulses against the remaining local residual, keeps at most `max_slow_per_episode`, and then **jointly refits all accepted terms**. The partial-gain score is a proposal test, not a definitive source classifier; pulses are not individually revalidated after the final joint refit.
 
 Unlike nuisance levels, selected slow pulses **are actually subtracted**. They are an empirical extension, **not an independently calibrated component of the nominal acceleration-step response**.
 
