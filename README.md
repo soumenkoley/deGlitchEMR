@@ -210,35 +210,35 @@ The notebook compares at least three classes of PSDs: uncleaned data, data exclu
 
 ### 5.1 Physical and fitting-only components
 
-For the low-pass waveform \(x_{\mathrm{LP}}(t)\), the v2 model is
+For the low-pass waveform $x_{\mathrm{LP}}(t)$, the v2 model is
 
-\[
+$$
  x_{\mathrm{LP}}(t)
  = B_{\mathrm{ref}}
  + \sum_j A_j\,g_{\mathrm{LP}}(t-\tau_j)
  + \sum_k C_k H_k(t)
  + \sum_l D_l h_l(t)
  + \varepsilon(t).
-\]
+$$
 
-- \(g_{\mathrm{LP}}\): low-pass form of the calibrated, response-derived acceleration-step waveform.
-- \(\tau_j\): candidate excitation times *inside G1 support*; \(A_j\) are individually adjustable signed amplitudes.
-- \(B_{\mathrm{ref}}\): median of a stable observed pre-G1 window, or an unpenalized **free constant** if none is available.
-- \(H_k\): rapid event-timed **nuisance** level transitions (fitting only).
-- \(h_l\): optional G2-timed, causal **empirical slow decaying pulses** (eligible for subtraction).
+- $g_{\mathrm{LP}}$: low-pass form of the calibrated, response-derived acceleration-step waveform.
+- $\tau_j$: candidate excitation times *inside G1 support*; $A_j$ are individually adjustable signed amplitudes.
+- $B_{\mathrm{ref}}$: median of a stable observed pre-G1 window, or an unpenalized **free constant** if none is available.
+- $H_k$: rapid event-timed **nuisance** level transitions (fitting only).
+- $h_l$: optional G2-timed, causal **empirical slow decaying pulses** (eligible for subtraction).
 
 Only
 
-\[
+$$
  m_{\mathrm{physical}}(t)
  = \sum_j A_j g(t-\tau_j) + \sum_l D_l h_l(t)
-\]
+$$
 
 is reconstructed on the native grid and subtracted:
 
-\[
+$$
  x_{\mathrm{clean}}(t)=x_{\mathrm{raw}}(t)-m_{\mathrm{physical}}(t).
-\]
+$$
 
 **No fitted nuisance baseline is subtracted.** A residual level difference is permitted. A smooth, plausible-looking cleaned trace is not itself proof of correct separation.
 
@@ -246,22 +246,22 @@ is reconstructed on the native grid and subtracted:
 
 Raw counts and the step template are low-pass filtered using a fourth-order Butterworth low-pass (`lowpass_hz`, normally `1.0 Hz`) and sampled on the inverse grid (`grid_fs`, normally `5 Hz`). An implicit convolution operator is used in a damped LSMR solve. **Only in this proposal stage**, constant and linear vectors are projected out to avoid an ill-conditioned near-DC inverse:
 
-\[
+$$
 \min_{\mathbf q}\;
 \|P(K\mathbf q-\mathbf x)\|_2^2
 +\lambda_{\mathrm{dense}}^2\|\mathbf q\|_2^2,
 \quad
 \lambda_{\mathrm{dense}}=
 \texttt{dense\_damp\_fraction}\,\|k\|_2.
-\]
+$$
 
-The dense solution \(\mathbf q\) is **not subtracted**. Its locally smoothed RMS is
+The dense solution $\mathbf q$ is **not subtracted**. Its locally smoothed RMS is
 
-\[
+$$
 R_j=\sqrt{\operatorname{MovingMean}(q_j^2)},
-\]
+$$
 
-where the smoothing width is `group_width_sec`. A robust noise scale \(\sigma_q\) is estimated using dense coefficients outside G1 when there are enough; otherwise the estimator falls back to the full dense coefficient array.
+where the smoothing width is `group_width_sec`. A robust noise scale $\sigma_q$ is estimated using dense coefficients outside G1 when there are enough; otherwise the estimator falls back to the full dense coefficient array.
 
 ### 5.3 Independent G2 evidence and selected onsets
 
@@ -269,13 +269,13 @@ Each G2 onset can be tested by removing a **quadratic local background** from bo
 
 For a G1 episode with at least one admitted G2 onset, selected dense-inverse proposals satisfy approximately
 
-\[
+$$
 R_j\ge
 \begin{cases}
 \texttt{island\_sigma}\,\sigma_q,& |\tau_j-\tau_{\mathrm{G2}}|\le\texttt{g2\_support\_radius\_sec},\\
 \texttt{unsupported\_onset\_sigma}\,\sigma_q,& \text{otherwise.}
 \end{cases}
-\]
+$$
 
 Admitted G2 onset positions are additionally inserted into the candidate set. The v2 solver **does not compress the selected coefficients into one event-island amplitude**; every selected onset has its own fitted coefficient. Strong candidates away from G2 may enter **only inside an episode containing admitted G2 evidence**. A G1-only episode with no admitted G2 support is not automatically cleaned by Stage 1.
 
@@ -283,7 +283,7 @@ Admitted G2 onset positions are additionally inserted into the candidate set. Th
 
 The ordinary solver searches backward from the **first G1 episode in its fitting problem**, preferring the nearest stable candidate window. It estimates the median level and a robust MAD-based drift check. Parameters govern preferred duration, guard, search distance, minimum duration, and maximum permitted relative drift.
 
-- **Observed reference available:** use the median of the chosen pre-G1 window as \(B_{\mathrm{ref}}\).
+- **Observed reference available:** use the median of the chosen pre-G1 window as $B_{\mathrm{ref}}$.
 - **No acceptable reference:** fit one unpenalized unknown constant; the fit can still proceed for ordinary hours.
 - **Subsequent G1 episodes:** do **not** require separate fixed pre-event baselines. Event-timed nuisance levels can account for changes across the fitted record.
 - **Never** require the signal to return to its entry level after G1, and never fit a prescribed baseline slope through G1.
@@ -292,13 +292,13 @@ An observed reference is a local statistic, **not proof of absence of seismic mo
 
 ### 5.5 Nuisance level transitions
 
-When enabled, G2 cluster endpoints propose a limited number of transition times. The basis for an event at \(t_k\) is a short ramp:
+When enabled, G2 cluster endpoints propose a limited number of transition times. The basis for an event at $t_k$ is a short ramp:
 
-\[
+$$
 H_k(t)=\operatorname{clip}\!\left(
 \frac{t-t_k}{\texttt{nuisance\_transition\_sec}},0,1
 \right).
-\]
+$$
 
 Its amplitude is estimated **jointly** with physical amplitudes. Each nuisance term remains at its new level after the transition, but is never part of the applied correction. This can prevent a collection of physical steps from being used merely to satisfy an uncertain offset.
 
@@ -306,15 +306,15 @@ Its amplitude is estimated **jointly** with physical amplitudes. Each nuisance t
 
 The empirical slow component is
 
-\[
+$$
 h(t;t_k,T,T_r)=
 \begin{cases}
 0,&t<t_k,\\
 \bigl(1-e^{-(t-t_k)/T_r}\bigr)e^{-(t-t_k)/T},&t\ge t_k,
 \end{cases}
-\]
+$$
 
-where `slow_rise_sec = T_r` and `slow_tau_sec` specifies **candidate decay timescales** \(T\) (it does not specify the event onset). The candidate onset is the end of a G2 cluster. The solver fits a no-slow model first, scores candidate slow pulses against the remaining local residual, keeps at most `max_slow_per_episode`, and then **jointly refits all accepted terms**. The partial-gain score is a proposal test, not a definitive source classifier; pulses are not individually revalidated after the final joint refit.
+where `slow_rise_sec = T_r` and `slow_tau_sec` specifies **candidate decay timescales** $T$ (it does not specify the event onset). The candidate onset is the end of a G2 cluster. The solver fits a no-slow model first, scores candidate slow pulses against the remaining local residual, keeps at most `max_slow_per_episode`, and then **jointly refits all accepted terms**. The partial-gain score is a proposal test, not a definitive source classifier; pulses are not individually revalidated after the final joint refit.
 
 Unlike nuisance levels, selected slow pulses **are actually subtracted**. They are an empirical extension, **not an independently calibrated component of the nominal acceleration-step response**.
 
@@ -322,14 +322,14 @@ Unlike nuisance levels, selected slow pulses **are actually subtracted**. They a
 
 For accepted onsets, nuisance levels, and slow pulses, a single implicit, weighted, column-normalized ridge problem is solved with LSMR. Schematically,
 
-\[
+$$
 \min_{\mathbf A,\mathbf C,\mathbf D}
 \|W^{1/2}(\mathbf x- K\mathbf A-H\mathbf C-S\mathbf D-B_{\mathrm{ref}})\|_2^2
 +\lambda_{\mathrm{G2}}\|\mathbf u_{\mathrm{G2}}\|_2^2
 +\lambda_{\mathrm{weak}}\|\mathbf u_{\mathrm{weak}}\|_2^2
 +\lambda_{\mathrm{nuis}}\|\mathbf v\|_2^2
 +\lambda_{\mathrm{slow}}\|\mathbf s\|_2^2.
-\]
+$$
 
 The ridge penalties apply to **column-normalized coefficients**, not to raw amplitudes in different physical units. The optional unknown constant has zero penalty. The implementation also downweights the interior of unusually long G1 episodes, so their many samples do not overwhelm shorter episodes. There is **no derivative penalty** and no fitted global slope in this final objective.
 
@@ -385,7 +385,7 @@ Only the physical correction is cropped and subtracted. **No baseline splicing o
 
 ### 6.5 History parameters are not Stage-1 physics parameters
 
-The boundary trigger, linking gap, reference-search stride, and recovery guard affect **data eligibility and available context**, not the calibration of \(g(t)\). They should be tested specifically on start-of-hour cases rather than mixed indiscriminately with the physical-onset thresholds.
+The boundary trigger, linking gap, reference-search stride, and recovery guard affect **data eligibility and available context**, not the calibration of $g(t)$. They should be tested specifically on start-of-hour cases rather than mixed indiscriminately with the physical-onset thresholds.
 
 ---
 
