@@ -5,8 +5,6 @@ continues from the preceding hour OR the preceding hour is usable as a quiet
 reference, (2) checks the observed pre-event baseline, (3) builds the two-hour
 G1/G2 catalogs, and (4) maps the physical correction back onto the ORIGINAL
 current-hour samples.
-
-All user settings are passed by the notebook; no hidden parameter tuning.
 """
 from __future__ import annotations
 import numpy as np
