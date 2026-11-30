@@ -1,7 +1,4 @@
-"""Experimental independent Stage-1 physical event solver, 2026-11-28.
-
-Designed to run alongside—not replace—the user's validated production code.
-
+"""Experimental independent Stage-1 physical event solver.
 Inputs: the original RAW counts, G1 sample-index windows, G2 onset times and
 calibrated physical acceleration-step response. It does NOT consume preFit,
 an existing inverse-fit amplitude vector, or a hand-chosen G2 cluster.
